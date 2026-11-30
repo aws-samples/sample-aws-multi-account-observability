@@ -71,6 +71,7 @@ AWS_TYPECAST_2  =   {
                                                             'not_after',
                                                             'first_observed_at',
                                                             'last_observed_at',
+                                                            'synced_at',
                                                             'last_changed_date',
                                                             'association_execution_date',
                                                             'association_success_date',
@@ -984,7 +985,7 @@ class CoreManager:
                                                 'package_name', 'package_version', 'package_manager',
                                                 'fixed_in_version', 'remediation', 'source_url',
                                                 'cve_id', 'cvss_score', 'cvss_severity', 'cvss_version',
-                                                'cvss_vector', 'epss_score', 'cve_count'
+                                                'cvss_vector', 'epss_score', 'cve_count', 'synced_at'
                                             }
             finding_fields              =   {
                                                 'security_id', 'finding_id', 'service', 'title', 'description',
@@ -1126,16 +1127,34 @@ class CoreManager:
             _lap("certificate_manager")
             # Load Inspector findings - batched, N calls collapse to 1
             if 'inspector' in data and self.curr_acct is not None:
-                inspector_rows = []
+                # Every row this run loads carries the same synced_at, so the sweep below
+                # can tell which stored findings this run did not send
+                synced_at       = datetime.now(timezone.utc)
+                inspector_rows  = []
                 for finding in data['inspector']:
                     filtered_finding = {k: v for k, v in finding.items() if k in inspector_fields}
                     filtered_finding['account_id'] = self.curr_acct['id']
+                    filtered_finding['synced_at']  = synced_at
                     inspector_rows.append(filtered_finding)
 
                 # The sender ships every ACTIVE finding, which runs to thousands per
                 # account, so load in chunks to stay inside the Data API request limits
+                loaded = 0
                 for i in range(0, len(inspector_rows), INSPECTOR_BATCH_SIZE):
-                    self.db.batch_upsert('inspector_findings', inspector_rows[i:i + INSPECTOR_BATCH_SIZE], 'finding_arn', self.stats)
+                    loaded += self.db.batch_upsert('inspector_findings', inspector_rows[i:i + INSPECTOR_BATCH_SIZE], 'finding_arn', self.stats)
+
+                # A finding still stored as ACTIVE that this run did not send is no longer
+                # open: Inspector closed it on a day the sender missed, or deleted it with
+                # its resource. Close it - but only when the sender paged through every
+                # finding (inspector_complete) and every batch loaded, so a failed run
+                # never closes findings that are still open
+                if data.get('inspector_complete') is True and loaded == len(inspector_rows):
+                    self.db.execute_statement(
+                        "UPDATE inspector_findings SET status = 'CLOSED', updated_at = now() "
+                        "WHERE account_id = :account_id AND status = 'ACTIVE' "
+                        "AND synced_at IS DISTINCT FROM (:synced_at)::timestamp",
+                        {'account_id': self.curr_acct['id'], 'synced_at': synced_at}
+                    )
             self.set_log(log_type=AWSLogType.SUCCESS, topic=AWSResourceType.SECURITY, msg="Inspector Loaded")
             _lap("inspector")
 

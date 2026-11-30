@@ -661,8 +661,9 @@ Same as view_products plus all common account attributes.
 | cvss_vector | VARCHAR(255) | CVSS vector string |
 | epss_score | NUMERIC(8,6) | EPSS exploit probability (0-1) |
 | cve_count | INTEGER | CVE plus related vendor advisories on the finding |
+| synced_at | TIMESTAMP | When the receiver last loaded the finding |
 
-Every ACTIVE finding is reloaded on each run, so `WHERE status = 'ACTIVE'` is the current CVE list.
+Every ACTIVE finding is reloaded on each run, and a stored ACTIVE finding that a complete run did not send is set to CLOSED, so `WHERE status = 'ACTIVE'` is the current CVE list.
 
 ---
 

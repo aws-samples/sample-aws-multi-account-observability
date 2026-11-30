@@ -23,7 +23,8 @@ ALTER TABLE inspector_findings
     ADD COLUMN IF NOT EXISTS cvss_version VARCHAR(10),
     ADD COLUMN IF NOT EXISTS cvss_vector VARCHAR(255),
     ADD COLUMN IF NOT EXISTS epss_score NUMERIC(8,6),
-    ADD COLUMN IF NOT EXISTS cve_count INTEGER NOT NULL DEFAULT 0;
+    ADD COLUMN IF NOT EXISTS cve_count INTEGER NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS synced_at TIMESTAMP WITH TIME ZONE;
 
 -- Steps 2-5: indexes for CVE lookups
 CREATE INDEX IF NOT EXISTS idx_inspector_findings_account_id ON inspector_findings(account_id);

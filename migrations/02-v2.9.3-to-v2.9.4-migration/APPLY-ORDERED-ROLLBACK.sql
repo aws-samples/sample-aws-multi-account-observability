@@ -37,7 +37,8 @@ ALTER TABLE inspector_findings
     DROP COLUMN IF EXISTS cvss_version,
     DROP COLUMN IF EXISTS cvss_vector,
     DROP COLUMN IF EXISTS epss_score,
-    DROP COLUMN IF EXISTS cve_count;
+    DROP COLUMN IF EXISTS cve_count,
+    DROP COLUMN IF EXISTS synced_at;
 
 -- Step 8: recreate the v2.9.3 view_inspector_findings
 CREATE VIEW view_inspector_findings AS

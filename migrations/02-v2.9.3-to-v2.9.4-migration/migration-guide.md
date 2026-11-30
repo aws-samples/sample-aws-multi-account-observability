@@ -15,8 +15,9 @@ This release lets you answer "which CVEs are in my accounts, and where?" from th
 | Area | Change |
 |---|---|
 | **Sender** | `get_inspector()` pages through `inspector2:ListFindings` to the end. It sends every `ACTIVE` finding on every run, whatever its age, plus findings that became `CLOSED` or `SUPPRESSED` inside the collection window. Before, it read only the first page and only findings touched inside the window, so most open CVEs never reached the database. Each finding now carries its affected resource (type, ID, readable name, Region), package (name, installed version, fixed-in version, package manager), fix and exploit availability, remediation and advisory URL. |
-| **Receiver** | Stores the CVE and CVSS/EPSS fields the v2.9.3 sender already sent but the receiver dropped, plus the new resource and package fields. Loads Inspector rows in batches of 200 per Data API call. |
-| **Schema** | 21 new columns on `inspector_findings`, 4 new indexes. |
+| **Receiver** | Stores the CVE and CVSS/EPSS fields the v2.9.3 sender already sent but the receiver dropped, plus the new resource and package fields. Loads Inspector rows in batches of 200 per Data API call. Stamps each loaded row with `synced_at`, then sets any stored `ACTIVE` finding that the run did not send to `CLOSED`, so fixed CVEs leave the list. It closes findings only when the sender paged through every finding and every batch loaded. |
+| **Chat agent** | New `cloudformation/A360-CVE-Agent.yaml` deploys two SPICE datasets on the views with a daily refresh, a topic that relates them, a space and a "CVE Assistant" chat agent. See section 5. |
+| **Schema** | 22 new columns on `inspector_findings` (including `synced_at`), 4 new indexes. |
 | **Views** | `view_inspector_findings` recreated with the new columns. New `view_inspector_cves`: one row per CVE per account and Region, `ACTIVE` findings only, with worst severity, highest CVSS/EPSS, affected resource count and names, packages, and fix availability. |
 | **IAM** | None. The sender role already has `inspector2:ListFindings`. |
 
@@ -74,12 +75,32 @@ If you built your own dataset on `view_inspector_findings`, refresh it so the ne
 
 ## 5. Ask About CVEs in Quick Chat
 
-To let people ask questions such as "which critical CVEs have a fix?" in Quick chat:
+`cloudformation/A360-CVE-Agent.yaml` sets up a "CVE Assistant" chat agent. Deploy it in the analytics account and Region, after section 2.
 
-1. **Create datasets** from `view_inspector_cves` (one row per CVE) and `view_inspector_findings` (one row per CVE per resource), using the same Aurora data source and VPC connection as the other datasets. Set them to refresh daily, after the receiver run. See [Creating a dataset from a database](https://docs.aws.amazon.com/quick/latest/userguide/create-a-database-data-set.html).
-2. **Enrich each dataset** with column descriptions and synonyms, for example "vulnerability" for `cve_id`, "server" or "image" for `resource_name`, and "exploit likelihood" for `epss_score`. See [Data Preparation Experience (New)](https://docs.aws.amazon.com/quick/latest/userguide/data-prep-experience-new.html).
-3. **Create a topic** with both datasets and a relationship on `account_id` and `cve_id`, so chat can go from a CVE to the resources that carry it. See [Working with AWS Quick Sight Topics](https://docs.aws.amazon.com/quick/latest/userguide/topics.html) and [Using Topics in AWS Quick chat](https://docs.aws.amazon.com/quick/latest/userguide/topics-in-chat.html).
-4. **Add the topic to a space** and share the space with your security team. Users then add the space to a chat conversation, or attach it to a chat agent. See [Spaces in AWS Quick](https://docs.aws.amazon.com/quick/latest/userguide/working-with-spaces.html).
+| Resource | What it does |
+|---|---|
+| Two datasets | SPICE copies of `view_inspector_cves` (one row per CVE) and `view_inspector_findings` (open findings, one row per CVE per resource), with column descriptions that help chat read the data. Quick topics need SPICE for an Aurora source. |
+| Two refresh schedules | Full refresh daily at `RefreshTimeUtc` (default 03:00 UTC, after the 01:00 sender run and the receiver). |
+| Topic | Both datasets, related on `account_id` and `cve_id`, with instructions for terms such as "patch first", "critical" and "production". |
+| Space | Holds the topic. |
+| Agent | "CVE Assistant", attached to the space, with three starter prompts. |
+| Custom resource | A small Lambda that grants the owner and viewer access to the agent. `AWS::QuickSight::Agent` has no permissions property, and an agent created by CloudFormation starts with none. |
+
+Parameters:
+
+- `DataSourceArn`: the Aurora data source from Step 6 of the deployment guide (`aws quicksight list-data-sources`).
+- `OwnerPrincipalArn`: the Quick user or group that owns the resources, for example `arn:aws:quicksight:<region>:<account>:group/default/AWSAdminGroup`.
+- `ViewerPrincipalArn` (optional): a Quick user or group that may ask questions. Use a group, so people can be added later without a stack update.
+
+```bash
+aws cloudformation deploy --stack-name a360-cve-agent \
+  --template-file cloudformation/A360-CVE-Agent.yaml --capabilities CAPABILITY_IAM \
+  --parameter-overrides DataSourceArn=<arn> OwnerPrincipalArn=<arn> ViewerPrincipalArn=<arn>
+```
+
+To build the same thing by hand instead, see [Creating a dataset from a database](https://docs.aws.amazon.com/quick/latest/userguide/create-a-database-data-set.html), [Working with AWS Quick Sight Topics](https://docs.aws.amazon.com/quick/latest/userguide/topics.html), [Using Topics in AWS Quick chat](https://docs.aws.amazon.com/quick/latest/userguide/topics-in-chat.html) and [Spaces in AWS Quick](https://docs.aws.amazon.com/quick/latest/userguide/working-with-spaces.html).
+
+**How the answers stay current:** each day the senders send every open finding, and the receiver closes stored findings that are no longer open. The dashboard reads Aurora directly, so it is current once the receiver finishes. The agent reads the SPICE copies, so its answers can be up to a day behind until the next refresh.
 
 Example questions:
 
@@ -89,7 +110,7 @@ Example questions:
 - Which container images have critical CVEs, and which packages cause them?
 - Which CVEs have an EPSS score above 0.1?
 
-Access follows the dataset and topic permissions. Share the datasets only with people who may see vulnerability data for those accounts.
+Access follows the agent, space, topic and dataset permissions. Grant the viewer group only to people who may see vulnerability data for those accounts.
 
 ---
 

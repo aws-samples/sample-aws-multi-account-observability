@@ -522,6 +522,7 @@ CREATE TABLE inspector_findings (
     cvss_vector VARCHAR(255),
     epss_score NUMERIC(8,6),
     cve_count INTEGER NOT NULL DEFAULT 0,
+    synced_at TIMESTAMP WITH TIME ZONE,
     UNIQUE (finding_arn)
 );
 

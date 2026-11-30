@@ -1104,6 +1104,7 @@ class AWSResourceManager:
             # get_security_hub_v2 returns {exposures, threats, standards}; lift those to
             # siblings of security_hub rather than nesting them under a 'security_v2' key.
             result.update(result.pop('security_v2', {}) or {})
+            result['inspector_complete'] = getattr(self, 'inspector_complete', False)
 
             self.data.set_data(attr=AWSResourceType.SECURITY, data=result)
             self.set_log(def_type=AWSResourceType.SECURITY, status="Pass")
@@ -2532,6 +2533,10 @@ class AWSResourceManager:
         resource and package, so "which CVEs are on which resource" is answerable
         from the table alone.
         """
+        # Set True only once both passes have paged to the end. The receiver closes stored
+        # ACTIVE findings missing from this run only when it is True, so a failed or
+        # partial collection never closes findings that are still open
+        self.inspector_complete = False
         try:
             inspector = boto3.client('inspector2', region_name=REGION)
             paginator = inspector.get_paginator('list_findings')
@@ -2572,6 +2577,7 @@ class AWSResourceManager:
                                             **self._extract_cvss_inspector(finding)
                                         })
 
+            self.inspector_complete = True
             return findings
         except Exception as e:
             self.set_log(def_type=AWSResourceType.SECURITY, status="Fail", value={'inspector': str(e)})
