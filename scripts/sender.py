@@ -117,6 +117,10 @@ class AWSResourceData:
     config_inventory	: List[Dict[str, Any]]  = field(default_factory=list)
     support_tickets	    : List[Dict[str, Any]]  = field(default_factory=list)
     logs			    : Dict[str, Any]        = field(default_factory=dict)
+    # True only when _get_ai_inventory paged through every GetResourcesV2 result. The
+    # receiver marks missing AI resources INACTIVE only when this is True, so a failed
+    # call (which returns []) never looks like an account with no AI resources
+    ai_inventory_complete : bool                = False
 
 class AWSResourceType(str, Enum):
     ACCOUNT             = "account"
@@ -160,6 +164,7 @@ class AWSResourceInterface:
             "security"			: self.data.security,
             "inventory"			: self.data.inventory,
             "ai_inventory"		: self.data.ai_inventory,
+            "ai_inventory_complete"	: self.data.ai_inventory_complete,
             "marketplace"		: self.data.marketplace,
             "trusted_advisor"	: self.data.trusted_advisor,
             "health"			: self.data.health,
@@ -2367,7 +2372,8 @@ class AWSResourceManager:
 
                 response = AWSResponse(securityhub.get_resources_v2(**params))
                 if response.status != 200:
-                    break
+                    # Partial list: return what was read, but leave the flag False
+                    return ai_resources
 
                 for resource in response.data.get('Resources', []):
                     ai_details = resource.get('ResourceInfo', {}).get('AIDetails', {})
@@ -2395,6 +2401,7 @@ class AWSResourceManager:
                 if not next_token:
                     break
 
+            self.data.ai_inventory_complete = True
             return ai_resources
 
         except Exception as e:

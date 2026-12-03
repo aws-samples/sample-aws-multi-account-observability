@@ -432,7 +432,7 @@ Resources:
                 
                 def _map_type(self, db_type):
                     """Map database types to QuickSight types"""
-                    if db_type in ['text', 'varchar', 'char', 'character varying', 'USER-DEFINED']: return 'STRING'
+                    if db_type in ['text', 'varchar', 'char', 'character varying', 'USER-DEFINED', 'json', 'jsonb']: return 'STRING'
                     if db_type in ['integer', 'bigint']: return 'INTEGER'
                     if db_type in ['boolean']: return 'BOOLEAN'
                     if db_type in ['numeric', 'decimal', 'real', 'double precision']: return 'DECIMAL'

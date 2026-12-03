@@ -1730,10 +1730,10 @@ class CoreManager:
         rows are never deleted, so a resource that disappeared last month is still
         queryable via WHERE status='INACTIVE' AND updated_at < ...
 
-        KNOWN GAP: the sender's _get_ai_inventory catches every exception and returns
-        []. A transient AWS error therefore looks identical to a genuine zero-resource
-        account, and this sweep would incorrectly mark everything INACTIVE. Same
-        trade-off as the exposure/threat resolve-close paths
+        The sweep runs only when the sender set ai_inventory_complete, meaning it paged
+        through every GetResourcesV2 result. The sender's _get_ai_inventory catches every
+        exception and returns [], so without the flag a transient AWS error would look
+        identical to a genuine zero-resource account and mark everything INACTIVE
         """
         try:
             if not isinstance(data, list) or self.curr_acct is None:
@@ -1770,8 +1770,13 @@ class CoreManager:
                     ['account_id', 'resource_id'], self.stats
                 )
 
-            # Rows in the DB but not in the current payload -> INACTIVE. Runs
-            # unconditionally, including when the payload is empty. IS DISTINCT FROM
+            if not getattr(self, 'ai_inventory_complete', False):
+                self.set_log(log_type=AWSLogType.SUCCESS, topic=AWSResourceType.AI_INVENTORY,
+                             msg="AI inventory incomplete - INACTIVE sweep skipped")
+                return True
+
+            # Rows in the DB but not in the current payload -> INACTIVE. Runs only for a
+            # complete collection, including when it found nothing. IS DISTINCT FROM
             # 'INACTIVE' catches both NULL (legacy rows) and 'ACTIVE' rows, while
             # leaving already-INACTIVE rows untouched so their updated_at reflects
             # the day they went inactive, not the day of this run.
@@ -1935,6 +1940,10 @@ class CoreManager:
         if data.get('account'):
             self.load_account_data(data['account'])
         
+        # Read by load_ai_inventory_data. A sender older than v2.9.4 sends no flag, so it
+        # is treated as incomplete and its AI resources are upserted but never swept
+        self.ai_inventory_complete = data.get('ai_inventory_complete') is True
+
         # Phase 2: Load all other data in parallel
         loaders = {
             'config'            : self.load_config_data,

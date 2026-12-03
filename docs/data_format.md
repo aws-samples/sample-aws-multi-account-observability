@@ -17,6 +17,7 @@ The data is structured as a JSON object with top-level keys representing differe
   "security": {},
   "inventory": {},
   "ai_inventory": [],
+  "ai_inventory_complete": true,
   "marketplace": [],
   "trusted_advisor": [],
   "health": [],
@@ -721,7 +722,7 @@ s3://analytics-bucket/data/123456789101/ap-southeast-1/2026-01-08_DAILY.json
 
 ## Version History
 
-- **v2.9.4** (November 2026): Inspector findings keep their CVE, CVSS/EPSS, affected resource, package and fix fields in `inspector_findings`; the sender pages through every `ACTIVE` finding plus findings closed in the window; new `view_inspector_cves` summary view (one row per CVE per account and region).
+- **v2.9.4** (November 2026): Inspector findings keep their CVE, CVSS/EPSS, affected resource, package and fix fields in `inspector_findings`; the sender pages through every `ACTIVE` finding plus findings closed in the window; new `view_inspector_cves` summary view (one row per CVE per account and region). New top-level `ai_inventory_complete` flag: `true` only when the sender read every `GetResourcesV2` page, and the receiver marks missing AI resources `INACTIVE` only then.
 - **v2.9.3** (August 2026): Security Hub V2 (OCSF) exposures/threats/contributor/trait chain, security standards daily snapshots for score trending, AI/ML resource inventory from `GetResourcesV2`, CVSS/EPSS scoring moved from ASFF Security Hub path onto native `inspector2` findings, per-contributor `status`/`workflow_state` fields, resolve-close lifecycle for exposures and threats with cross-exposure `NOT EXISTS` protection for shared contributors, receiver `INSERT ... ON CONFLICT ... RETURNING xmax = 0` rewrite (733s → 21s runtime, ~35× faster).
 - **v2.x** (January 2026): Added multi-region support, support tickets, enhanced compliance tracking
 - **v1.x** (Pre-January 2026): Initial version with basic observability features

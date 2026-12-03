@@ -16,6 +16,7 @@ This release lets you answer "which CVEs are in my accounts, and where?" from th
 |---|---|
 | **Sender** | `get_inspector()` pages through `inspector2:ListFindings` to the end. It sends every `ACTIVE` finding on every run, whatever its age, plus findings that became `CLOSED` or `SUPPRESSED` inside the collection window. Before, it read only the first page and only findings touched inside the window, so most open CVEs never reached the database. Each finding now carries its affected resource (type, ID, readable name, Region), package (name, installed version, fixed-in version, package manager), fix and exploit availability, remediation and advisory URL. |
 | **Receiver** | Stores the CVE and CVSS/EPSS fields the v2.9.3 sender already sent but the receiver dropped, plus the new resource and package fields. Loads Inspector rows in batches of 200 per Data API call. Stamps each loaded row with `synced_at`, then sets any stored `ACTIVE` finding that the run did not send to `CLOSED`, so fixed CVEs leave the list. It closes findings only when the sender paged through every finding and every batch loaded. |
+| **AI inventory** | The sender sends a new `ai_inventory_complete` flag, set only when it read every page of Security Hub's `GetResourcesV2`. The receiver marks stored AI resources `INACTIVE` only when the flag is set. Before, a failed Security Hub call sent an empty list and the receiver marked every AI resource in the account `INACTIVE`. A v2.9.3 sender sends no flag, so its AI resources are still upserted but never marked `INACTIVE`. |
 | **Schema** | 22 new columns on `inspector_findings` (including `synced_at`), 4 new indexes. |
 | **Views** | `view_inspector_findings` recreated with the new columns. New `view_inspector_cves`: one row per CVE per account and Region, `ACTIVE` findings only, with worst severity, highest CVSS/EPSS, affected resource count and names, packages, and fix availability. |
 | **IAM** | None. The sender role already has `inspector2:ListFindings`. |
@@ -60,13 +61,27 @@ A sender with many findings now sends a larger payload (about 2 KB per finding, 
 | CVEs to Fix First | `view_inspector_cves` | One row per CVE, sorted by EPSS, with fix and exploit availability, affected resources and packages |
 | CVEs by Resource | `view_inspector_findings` | Each CVE on each resource, with installed and fixed-in package versions |
 
-The sheet uses the same Product, Category, Environment and Account dropdowns as the other sheets. It has no date pickers, because it shows the current open CVEs.
+It also has a new **AI Inventory** sheet, after Vulnerabilities, built on `view_ai_inventory` (added in v2.9.3) from [Security Hub's AI inventory](https://docs.aws.amazon.com/securityhub/latest/userguide/securityhub-v2-ai-inventory.html):
 
-To get it:
+| Visual | Shows |
+|---|---|
+| KPIs | Active AI resources, managed, self-hosted, accounts using AI |
+| AI Resources by Account | Active AI resources per account, stacked by sub-category (for example model or agent) |
+| AI Resources by Type | Managed Amazon Bedrock, AgentCore and SageMaker resources, and self-hosted models, inference endpoints, agents and external AI endpoints |
+| Self-hosted AI by Model or Service | Hosts running each self-hosted model, inference server or agent, or calling each external AI service, grouped by canonical ID (top 20) |
+| AI Resources | Every active AI resource, with discovery type, Region, host type and canonical ID |
+| Removed AI Resources | AI resources no longer reported, with the date they went `INACTIVE` |
 
-1. Run section 2 first, so both views exist. The import reads each view's columns from the database.
-2. Upload the new `A360-Sample-Template.qs` to the S3 location your `A360-QS-Migration` stack points at, then run the `<stack-name>-qs-migration` Lambda from its **Test** tab, as in "Step 7: Migrate Analysis" of the [Option A](../../docs/option-a-serverless-deployment.md#step-7-migrate-analysis) or [Option B](../../docs/option-b-ec2-deployment.md#step-7-migrate-analysis) deployment guide. It creates the two new datasets, reuses the existing ones by name, and imports the template as a new analysis.
-3. Optional: copy the Vulnerabilities sheet into your existing analysis, then delete the newly imported one.
+Managed AI resources need only Security Hub. Self-hosted detection also needs Amazon Inspector (enhanced, agentless or hybrid EC2 scanning, and ECR scanning) and GuardDuty for external endpoints; see the [prerequisites](https://docs.aws.amazon.com/securityhub/latest/userguide/securityhub-v2-ai-inventory.html#securityhub-v2-ai-inventory-prerequisites).
+
+Both sheets use the same Product, Category, Environment and Account dropdowns as the other sheets. They have no date pickers, because they show current state.
+
+To get them:
+
+1. Run section 2 first, so both Inspector views exist. The import reads each view's columns from the database.
+2. Update the `A360-QS-Migration` stack with the new `cloudformation/A360-QS-Migration.yaml`. Its Lambda now maps `json`/`jsonb` columns (such as `ai_inventory.tags`) to text; before, they fell through to a date type.
+3. Upload the new `A360-Sample-Template.qs` to the S3 location your `A360-QS-Migration` stack points at, then run the `<stack-name>-qs-migration` Lambda from its **Test** tab, as in "Step 7: Migrate Analysis" of the [Option A](../../docs/option-a-serverless-deployment.md#step-7-migrate-analysis) or [Option B](../../docs/option-b-ec2-deployment.md#step-7-migrate-analysis) deployment guide. It creates the three new datasets, reuses the existing ones by name, and imports the template as a new analysis.
+4. Optional: copy the new sheets into your existing analysis, then delete the newly imported one.
 
 If you built your own dataset on `view_inspector_findings`, refresh it so the new columns appear.
 
