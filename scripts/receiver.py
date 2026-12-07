@@ -42,6 +42,9 @@ BUCKET      = os.environ.get("BUCKET")
 # know which sub-block owns the tail
 DEBUG       = os.environ.get("DEBUG", "").lower() in ("true", "1", "yes")
 KMS_KEY_ID  = os.environ.get("ANALYTICS_KMS_KEY")
+# Rows per batch_execute_statement call for inspector_findings. Each row carries a
+# description, so 200 keeps a call well under the Data API request size limit
+INSPECTOR_BATCH_SIZE = 200
 
 AWS_TYPECAST_2  =   {
                         'timestamp'                 :   [
@@ -67,6 +70,8 @@ AWS_TYPECAST_2  =   {
                                                             'created_date',
                                                             'not_after',
                                                             'first_observed_at',
+                                                            'last_observed_at',
+                                                            'synced_at',
                                                             'last_changed_date',
                                                             'association_execution_date',
                                                             'association_success_date',
@@ -974,7 +979,13 @@ class CoreManager:
                                             }
             inspector_fields            =   {
                                                 'account_id', 'finding_arn', 'severity', 'status', 'type', 
-                                                'title', 'description', 'first_observed_at'
+                                                'title', 'description', 'first_observed_at', 'last_observed_at',
+                                                'updated_at', 'fix_available', 'exploit_available',
+                                                'resource_type', 'resource_id', 'resource_name', 'resource_region',
+                                                'package_name', 'package_version', 'package_manager',
+                                                'fixed_in_version', 'remediation', 'source_url',
+                                                'cve_id', 'cvss_score', 'cvss_severity', 'cvss_version',
+                                                'cvss_vector', 'epss_score', 'cve_count', 'synced_at'
                                             }
             finding_fields              =   {
                                                 'security_id', 'finding_id', 'service', 'title', 'description',
@@ -1116,14 +1127,34 @@ class CoreManager:
             _lap("certificate_manager")
             # Load Inspector findings - batched, N calls collapse to 1
             if 'inspector' in data and self.curr_acct is not None:
-                inspector_rows = []
+                # Every row this run loads carries the same synced_at, so the sweep below
+                # can tell which stored findings this run did not send
+                synced_at       = datetime.now(timezone.utc)
+                inspector_rows  = []
                 for finding in data['inspector']:
                     filtered_finding = {k: v for k, v in finding.items() if k in inspector_fields}
                     filtered_finding['account_id'] = self.curr_acct['id']
+                    filtered_finding['synced_at']  = synced_at
                     inspector_rows.append(filtered_finding)
 
-                if inspector_rows:
-                    self.db.batch_upsert('inspector_findings', inspector_rows, 'finding_arn', self.stats)
+                # The sender ships every ACTIVE finding, which runs to thousands per
+                # account, so load in chunks to stay inside the Data API request limits
+                loaded = 0
+                for i in range(0, len(inspector_rows), INSPECTOR_BATCH_SIZE):
+                    loaded += self.db.batch_upsert('inspector_findings', inspector_rows[i:i + INSPECTOR_BATCH_SIZE], 'finding_arn', self.stats)
+
+                # A finding still stored as ACTIVE that this run did not send is no longer
+                # open: Inspector closed it on a day the sender missed, or deleted it with
+                # its resource. Close it - but only when the sender paged through every
+                # finding (inspector_complete) and every batch loaded, so a failed run
+                # never closes findings that are still open
+                if data.get('inspector_complete') is True and loaded == len(inspector_rows):
+                    self.db.execute_statement(
+                        "UPDATE inspector_findings SET status = 'CLOSED', updated_at = now() "
+                        "WHERE account_id = :account_id AND status = 'ACTIVE' "
+                        "AND synced_at IS DISTINCT FROM (:synced_at)::timestamp",
+                        {'account_id': self.curr_acct['id'], 'synced_at': synced_at}
+                    )
             self.set_log(log_type=AWSLogType.SUCCESS, topic=AWSResourceType.SECURITY, msg="Inspector Loaded")
             _lap("inspector")
 
@@ -1699,10 +1730,10 @@ class CoreManager:
         rows are never deleted, so a resource that disappeared last month is still
         queryable via WHERE status='INACTIVE' AND updated_at < ...
 
-        KNOWN GAP: the sender's _get_ai_inventory catches every exception and returns
-        []. A transient AWS error therefore looks identical to a genuine zero-resource
-        account, and this sweep would incorrectly mark everything INACTIVE. Same
-        trade-off as the exposure/threat resolve-close paths
+        The sweep runs only when the sender set ai_inventory_complete, meaning it paged
+        through every GetResourcesV2 result. The sender's _get_ai_inventory catches every
+        exception and returns [], so without the flag a transient AWS error would look
+        identical to a genuine zero-resource account and mark everything INACTIVE
         """
         try:
             if not isinstance(data, list) or self.curr_acct is None:
@@ -1739,8 +1770,13 @@ class CoreManager:
                     ['account_id', 'resource_id'], self.stats
                 )
 
-            # Rows in the DB but not in the current payload -> INACTIVE. Runs
-            # unconditionally, including when the payload is empty. IS DISTINCT FROM
+            if not getattr(self, 'ai_inventory_complete', False):
+                self.set_log(log_type=AWSLogType.SUCCESS, topic=AWSResourceType.AI_INVENTORY,
+                             msg="AI inventory incomplete - INACTIVE sweep skipped")
+                return True
+
+            # Rows in the DB but not in the current payload -> INACTIVE. Runs only for a
+            # complete collection, including when it found nothing. IS DISTINCT FROM
             # 'INACTIVE' catches both NULL (legacy rows) and 'ACTIVE' rows, while
             # leaving already-INACTIVE rows untouched so their updated_at reflects
             # the day they went inactive, not the day of this run.
@@ -1904,6 +1940,10 @@ class CoreManager:
         if data.get('account'):
             self.load_account_data(data['account'])
         
+        # Read by load_ai_inventory_data. A sender older than v2.9.4 sends no flag, so it
+        # is treated as incomplete and its AI resources are upserted but never swept
+        self.ai_inventory_complete = data.get('ai_inventory_complete') is True
+
         # Phase 2: Load all other data in parallel
         loaders = {
             'config'            : self.load_config_data,

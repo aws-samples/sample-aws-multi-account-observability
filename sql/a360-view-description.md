@@ -625,7 +625,7 @@ Same as view_products plus all common account attributes.
 ## 27. view_inspector_findings
 **Purpose**: Amazon Inspector vulnerability findings  
 **Base Table**: inspector_findings  
-**Use Case**: Vulnerability assessment, remediation
+**Use Case**: Vulnerability assessment, remediation, CVE lookup by resource
 
 ### Attributes
 | Attribute | Type | Description |
@@ -640,6 +640,34 @@ Same as view_products plus all common account attributes.
 | description | TEXT | Finding description |
 | first_observed_at | TIMESTAMP | First observation time |
 | created_at | TIMESTAMP | Record creation time |
+| last_observed_at | TIMESTAMP | Last time Inspector saw the finding |
+| updated_at | TIMESTAMP | Last time Inspector updated the finding |
+| fix_available | VARCHAR(20) | YES, NO or PARTIAL |
+| exploit_available | VARCHAR(20) | YES or NO |
+| resource_type | VARCHAR(100) | AWS_EC2_INSTANCE, AWS_ECR_CONTAINER_IMAGE, AWS_LAMBDA_FUNCTION, ... |
+| resource_id | VARCHAR(512) | Instance ID, image ARN or function ARN |
+| resource_name | VARCHAR(512) | EC2 Name tag, ECR repository:tag or Lambda function name |
+| resource_region | VARCHAR(50) | Region of the affected resource |
+| package_name | TEXT | Vulnerable package(s), comma-separated |
+| package_version | VARCHAR(255) | Installed version |
+| package_manager | VARCHAR(50) | OS, JAVA, PYTHON, NODE, ... |
+| fixed_in_version | VARCHAR(255) | Version that fixes the package |
+| remediation | TEXT | Remediation text |
+| source_url | TEXT | Vendor advisory URL |
+| cve_id | VARCHAR(100) | CVE (or vendor advisory) identifier |
+| cvss_score | NUMERIC(4,1) | Environment-adjusted CVSS score |
+| cvss_severity | VARCHAR(20) | Band derived from cvss_score |
+| cvss_version | VARCHAR(10) | CVSS spec version |
+| cvss_vector | VARCHAR(255) | CVSS vector string |
+| epss_score | NUMERIC(8,6) | EPSS exploit probability (0-1) |
+| cve_count | INTEGER | CVE plus related vendor advisories on the finding |
+| synced_at | TIMESTAMP | When the receiver last loaded the finding |
+| package_layer | TEXT | Operating system, Application library, Application code, Network or Unknown. Windows findings carry no package detail, so an EC2 finding with no package manager counts as Operating system |
+| ecosystem | TEXT | For package findings: OS, Python, Node.js, Java, Go, Rust, .NET, Ruby, PHP, or Runtime / binary (Inspector's GENERIC, e.g. openssl or the Node.js runtime) |
+
+Plus the standard account columns (`account`, `account_name`, `account_full`, `project_product_name`, ...), before `package_layer`.
+
+Every ACTIVE finding is reloaded on each run, and a stored ACTIVE finding that a complete run did not send is set to CLOSED, so `WHERE status = 'ACTIVE'` is the current CVE list.
 
 ---
 
@@ -1294,6 +1322,61 @@ the resolve UPDATE (`IS DISTINCT FROM 'INACTIVE'`).
 | created_at | TIMESTAMP | When the resource was first seen |
 | updated_at | TIMESTAMP | When status last changed |
 
+## 49. view_inspector_cves
+**Purpose**: Current CVEs, one row per CVE per account and region  
+**Base Table**: inspector_findings (status = 'ACTIVE', cve_id not empty)  
+**Use Case**: "Which CVEs do we have?", CVE prioritisation, Quick chat questions
+
+### Attributes
+| Attribute | Type | Description |
+|-----------|------|-------------|
+| account_id | INTEGER | Foreign key to accounts |
+| cve_id | VARCHAR(100) | CVE identifier |
+| severity | TEXT | Worst Inspector severity across the CVE's findings |
+| cvss_score | NUMERIC | Highest CVSS score |
+| epss_score | NUMERIC | Highest EPSS score |
+| finding_count | BIGINT | Active findings for the CVE |
+| affected_resources | BIGINT | Distinct resources carrying the CVE |
+| resource_types | TEXT | Resource types, comma-separated |
+| resource_names | TEXT | Resource names, comma-separated |
+| packages | TEXT | Vulnerable packages, comma-separated |
+| fix_available | TEXT | YES when a fix exists for at least one finding |
+| exploit_available | TEXT | YES when a known exploit exists |
+| first_observed_at | TIMESTAMP | Earliest first observation |
+| last_observed_at | TIMESTAMP | Latest observation |
+| source_url | TEXT | Vendor advisory URL |
+| package_layers | TEXT | Every layer the CVE was found in, comma-separated (e.g. `Application library, Operating system`), from `view_inspector_findings.package_layer` |
+
+Plus the standard account columns (`account`, `account_name`, `account_full`, `project_product_name`, ...), before `package_layers`.
+
+## 50. view_inspector_packages
+**Purpose**: Vulnerable packages, one row per package version per account and region  
+**Base View**: view_inspector_findings (status = 'ACTIVE', type = 'PACKAGE_VULNERABILITY', package_name not empty)  
+**Use Case**: "Which libraries and frameworks do we upgrade, to what version, and how many CVEs does that clear?"
+
+### Attributes
+| Attribute | Type | Description |
+|-----------|------|-------------|
+| account_id | INTEGER | Foreign key to accounts |
+| account, account_region, account_full, account_type, account_category, project_product_name | | Standard account columns |
+| package_layer | TEXT | Operating system or Application library |
+| ecosystem | TEXT | OS, Python, Node.js, Java, Go, Rust, ... |
+| package_name | TEXT | Package name |
+| package_version | VARCHAR(255) | Installed version |
+| upgrade_to | VARCHAR(255) | Highest fixed-in version across the package's CVEs, compared on the leading numeric part |
+| severity | TEXT | Worst Inspector severity across the package's CVEs |
+| cve_count | BIGINT | Distinct CVEs on this package version |
+| critical_high_cves | BIGINT | Distinct critical or high CVEs |
+| cves_without_fix | BIGINT | CVEs Inspector reports no fixed version for, so `upgrade_to` does not clear them |
+| finding_count | BIGINT | Active findings |
+| affected_resources | BIGINT | Distinct resources running this package version |
+| resource_types | TEXT | EC2, ECR image, Lambda, comma-separated |
+| resource_names | TEXT | Resource names, comma-separated |
+| cvss_score | NUMERIC | Highest CVSS score |
+| epss_score | NUMERIC | Highest EPSS score |
+| fix_available | TEXT | YES when a fix exists for at least one finding |
+| exploit_available | TEXT | YES when a known exploit exists |
+
 ---
 
 ## Appendix: Query Examples
@@ -1447,11 +1530,21 @@ GROUP BY ai.account_full, ai.resource_type, ai.resource_name,
 ORDER BY related_exposures DESC, ai.total_ai_count DESC;
 ```
 
+### Example 10: Critical and high CVEs with a fix, most likely to be exploited first
+```sql
+SELECT account_full, cve_id, severity, cvss_score, epss_score,
+       affected_resources, resource_names, packages
+FROM view_inspector_cves
+WHERE severity IN ('CRITICAL', 'HIGH') AND fix_available = 'YES'
+ORDER BY epss_score DESC NULLS LAST, cvss_score DESC
+LIMIT 20;
+```
+
 ---
 
 ## Document Information
-- **Version**: 2.9.3
-- **Last Updated**: 2026-08
-- **Total Views**: 48
+- **Version**: 2.9.4
+- **Last Updated**: 2026-11
+- **Total Views**: 49
 - **Database**: PostgreSQL (Aurora Serverless v2)
 
