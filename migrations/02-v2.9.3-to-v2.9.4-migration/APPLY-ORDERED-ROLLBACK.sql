@@ -3,7 +3,9 @@
 -- or the next load writes columns that no longer exist and the Inspector batch is skipped.
 -- The dropped columns' data is lost; it comes back on the next daily run after re-applying.
 
--- Step 1: drop the CVE summary view
+-- Step 1: drop the package and CVE summary views, which read view_inspector_findings
+DROP VIEW IF EXISTS view_inspector_packages;
+
 DROP VIEW IF EXISTS view_inspector_cves;
 
 -- Step 2: drop view_inspector_findings so its columns can be removed

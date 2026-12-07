@@ -18,7 +18,7 @@ This release lets you answer "which CVEs are in my accounts, and where?" from th
 | **Receiver** | Stores the CVE and CVSS/EPSS fields the v2.9.3 sender already sent but the receiver dropped, plus the new resource and package fields. Loads Inspector rows in batches of 200 per Data API call. Stamps each loaded row with `synced_at`, then sets any stored `ACTIVE` finding that the run did not send to `CLOSED`, so fixed CVEs leave the list. It closes findings only when the sender paged through every finding and every batch loaded. |
 | **AI inventory** | The sender sends a new `ai_inventory_complete` flag, set only when it read every page of Security Hub's `GetResourcesV2`. The receiver marks stored AI resources `INACTIVE` only when the flag is set. Before, a failed Security Hub call sent an empty list and the receiver marked every AI resource in the account `INACTIVE`. A v2.9.3 sender sends no flag, so its AI resources are still upserted but never marked `INACTIVE`. |
 | **Schema** | 22 new columns on `inspector_findings` (including `synced_at`), 4 new indexes. |
-| **Views** | `view_inspector_findings` recreated with the new columns. New `view_inspector_cves`: one row per CVE per account and Region, `ACTIVE` findings only, with worst severity, highest CVSS/EPSS, affected resource count and names, packages, and fix availability. |
+| **Views** | `view_inspector_findings` recreated with the new columns, plus `package_layer` (Operating system, Application library, Application code, Network) and `ecosystem` (OS, Python, Node.js, Java, Go, Rust, ...). New `view_inspector_cves`: one row per CVE per account and Region, `ACTIVE` findings only, with worst severity, highest CVSS/EPSS, affected resource count and names, packages, fix availability and the layers the CVE was found in. New `view_inspector_packages`: one row per vulnerable package version, with the version to upgrade to, the CVEs it clears and the CVEs that have no fix yet. |
 | **IAM** | None. The sender role already has `inspector2:ListFindings`. |
 
 ---
@@ -34,6 +34,7 @@ Run each statement in [APPLY-ORDERED.sql](APPLY-ORDERED.sql) in order:
 | 6 | `DROP VIEW IF EXISTS view_inspector_findings` (its `if.*` now expands to new columns in the middle of the list, which `CREATE OR REPLACE VIEW` refuses) |
 | 7 | `CREATE VIEW view_inspector_findings ...` |
 | 8 | `CREATE OR REPLACE VIEW view_inspector_cves ...` |
+| 9 | `CREATE OR REPLACE VIEW view_inspector_packages ...` |
 
 ---
 
@@ -56,10 +57,15 @@ A sender with many findings now sends a larger payload (about 2 KB per finding, 
 |---|---|---|
 | KPIs | `view_inspector_cves`, `view_inspector_findings` | Open CVEs, critical CVEs, high CVEs, CVEs with a fix, affected resources |
 | CVEs by Account | `view_inspector_cves` | Open CVEs per account, stacked by severity |
-| Findings by Resource Type | `view_inspector_findings` | Open findings on EC2, ECR and Lambda |
+| Findings by Resource Type | `view_inspector_findings` | Open findings on EC2, ECR image and Lambda |
 | Top 10 Resources by Critical and High CVEs | `view_inspector_findings` | The resources to patch first |
-| CVEs to Fix First | `view_inspector_cves` | One row per CVE, sorted by EPSS, with fix and exploit availability, affected resources and packages |
+| Application library CVEs by ecosystem | `view_inspector_findings` | Open CVEs in language packages and runtimes (Python, Node.js, Java, Go, Rust, openssl, ...), stacked by severity |
+| Code findings | `view_inspector_findings` | Flaws Inspector found in Lambda code, such as hard-coded credentials |
+| Packages to fix | `view_inspector_packages` | Each vulnerable package version, the version to upgrade to, the CVEs that clears, the CVEs with no fix yet, and where it runs |
+| CVEs to Fix First | `view_inspector_cves` | One row per CVE, sorted by EPSS, with resource type (EC2, ECR image, Lambda), fix and exploit availability, affected resources and packages |
 | CVEs by Resource | `view_inspector_findings` | Each CVE on each resource, with installed and fixed-in package versions |
+
+A **Layer** dropdown filters the whole sheet to Operating system, Application library, Application code or Network findings. A CVE found in several layers counts in each.
 
 It also has a new **AI Inventory** sheet, after Vulnerabilities, built on `view_ai_inventory` (added in v2.9.3) from [Security Hub's AI inventory](https://docs.aws.amazon.com/securityhub/latest/userguide/securityhub-v2-ai-inventory.html):
 
@@ -80,7 +86,7 @@ To get them:
 
 1. Run section 2 first, so both Inspector views exist. The import reads each view's columns from the database.
 2. Update the `A360-QS-Migration` stack with the new `cloudformation/A360-QS-Migration.yaml`. Its Lambda now maps `json`/`jsonb` columns (such as `ai_inventory.tags`) to text; before, they fell through to a date type.
-3. Upload the new `A360-Sample-Template.qs` to the S3 location your `A360-QS-Migration` stack points at, then run the `<stack-name>-qs-migration` Lambda from its **Test** tab, as in "Step 7: Migrate Analysis" of the [Option A](../../docs/option-a-serverless-deployment.md#step-7-migrate-analysis) or [Option B](../../docs/option-b-ec2-deployment.md#step-7-migrate-analysis) deployment guide. It creates the three new datasets, reuses the existing ones by name, and imports the template as a new analysis.
+3. Upload the new `A360-Sample-Template.qs` to the S3 location your `A360-QS-Migration` stack points at, then run the `<stack-name>-qs-migration` Lambda from its **Test** tab, as in "Step 7: Migrate Analysis" of the [Option A](../../docs/option-a-serverless-deployment.md#step-7-migrate-analysis) or [Option B](../../docs/option-b-ec2-deployment.md#step-7-migrate-analysis) deployment guide. It creates the four new datasets (`view_inspector_cves`, `view_inspector_findings`, `view_inspector_packages` and `view_ai_inventory`), reuses the existing ones by name, and imports the template as a new analysis.
 4. Optional: copy the new sheets into your existing analysis, then delete the newly imported one.
 
 If you built your own dataset on `view_inspector_findings`, refresh it so the new columns appear.
