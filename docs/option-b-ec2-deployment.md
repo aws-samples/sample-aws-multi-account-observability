@@ -130,6 +130,8 @@ This is a comprehensive deployment guide for View 360 (Multi account observabili
 >⚠️ IMPORTANT
 > Before running this script please make sure your Amazon Quick Suite has access to Secrets Manager
 > Log in to Amazon Quick Suite > Manage Quick Suite > AWS Resources > Check the box which says AWS Secrets Manager > Select your Secret > Click Save
+>
+> This step creates the IAM role `aws-quicksight-secretsmanager-role-v0`. If you skip it, or the role does not exist in your account, set parameter **2.5** (`SecretsManagerRoleExists`) to `No`; otherwise the stack fails because it cannot attach its policy to a missing role.
 
 | Step | Description |
 |------|-------------|
